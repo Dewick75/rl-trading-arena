@@ -101,6 +101,7 @@ def run_mdp_eval_logged(agent_class, agent_rng_seed: int = AGENT_RNG_SEED, log_t
         "mean_return": mean_return,
         "mean_max_drawdown": mean_drawdown,
         "agent": agent,
+        "env": env,  # same trained env, re-reset()-able for extra eval seed sets
         "training_log": training_log,
     }
 
@@ -152,6 +153,19 @@ def greedy_policy_table(agent):
             gap_long = _top_two_gap(agent.Q[state_long])
             rows.append((momentum, vol, best_flat, gap_flat, best_long, gap_long))
     return rows
+
+
+def policy_resulting_positions(agent):
+    """Flatten an agent's greedy policy into a list of 30 resulting
+    positions (15 (momentum,vol) rows x 2 current-position columns, same
+    order as greedy_policy_table) -- used to compare policies ACROSS
+    different trained agents (e.g. one per agent-RNG seed) slot by slot."""
+    policy = greedy_policy_table(agent)
+    positions = []
+    for momentum, vol, best_flat, gap_flat, best_long, gap_long in policy:
+        positions.append(resulting_position(best_flat, 0))
+        positions.append(resulting_position(best_long, 1))
+    return positions
 
 
 def resulting_position(action_name: str, current_position: int) -> int:

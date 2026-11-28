@@ -45,7 +45,7 @@ from trading_env import TradingEnv
 from baseline_agents import BuyAndHoldMDPAgent, QLearningReferenceAgent
 from mdp_common import (
     load_agent_mdp_module, run_mdp_eval_logged, greedy_policy_table,
-    resulting_position,
+    resulting_position, policy_resulting_positions,
 )
 
 # 10 different agent-RNG seeds for the robustness table (deliberately NOT
@@ -241,9 +241,36 @@ def main():
         gaps = [row[3] for row in policy] + [row[5] for row in policy]
         n_tiny = sum(1 for g in gaps if g < GAP_THRESHOLD)
         print(f"  {name}: {n_tiny}/{len(gaps)} states have a Q-value gap < {GAP_THRESHOLD} "
-              f"(best action there is effectively noise)")
+              f"-- a somewhat arbitrary cutoff (many other gaps are only 2e-4 to 9e-4), "
+              f"so take this as 'very weak signal in a handful of states', not a sharp count")
 
     make_policy_heatmap(sarsa_policy, qlearning_policy)
+
+    # ---- 6. Policy stability across agent-RNG seeds ----
+    # Retrains each algorithm once per robustness seed (10 runs each) and
+    # checks, slot by slot (15 states x 2 current-position columns = 30
+    # slots), how often the resulting position agrees with the slot's most
+    # common answer across those 10 seeds. A low number means the greedy
+    # policy itself is unstable from one training run to the next -- a
+    # sign the underlying Q-values for that slot are too close together to
+    # pin down a real preference (consistent with the small Q-value gaps
+    # seen above).
+    print("\nChecking policy stability across agent-RNG seeds ...")
+    for name, use_sarsa in [("SARSA", True), ("Q-learning", False)]:
+        module.USE_SARSA = use_sarsa
+        all_positions = []
+        for seed in ROBUSTNESS_AGENT_SEEDS:
+            result = run_mdp_eval_logged(module.Agent, agent_rng_seed=seed, log_training=False)
+            all_positions.append(policy_resulting_positions(result["agent"]))
+        all_positions = np.array(all_positions)  # shape (10 seeds, 30 slots)
+
+        agreement_per_slot = []
+        for slot in range(all_positions.shape[1]):
+            values, counts = np.unique(all_positions[:, slot], return_counts=True)
+            agreement_per_slot.append(counts.max() / len(ROBUSTNESS_AGENT_SEEDS))
+        stability_pct = 100 * float(np.mean(agreement_per_slot))
+        print(f"  {name}: {stability_pct:.1f}% average agreement with the per-slot majority "
+              f"position across {len(ROBUSTNESS_AGENT_SEEDS)} agent-RNG seeds")
 
     print("\nDone.")
 
