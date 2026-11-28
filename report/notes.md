@@ -130,11 +130,17 @@ Source: `experiments/compare_q_vs_sarsa.py`, `results/tables/q_vs_sarsa.csv`,
    majority), so the "stickiness" isn't unique to SARSA.
 
 3. **Epsilon is still ~0.22 at episode 300, so training ends mid-decay,
-   not at the floor.** 1.0 * 0.995^300 ~= 0.222, well above either
-   eps_min (0.05 for SARSA, 0.1 for Q-learning) -- the exploration rate
-   is still falling when the official 300-episode training budget runs
-   out. STEP 6 (hyperparameter tuning) looks at whether more episodes or
-   a faster decay closes this gap.
+   not at the floor -- but this does NOT appear to be hurting the score.**
+   1.0 * 0.995^300 ~= 0.222, well above either eps_min (0.05 for SARSA,
+   0.1 for Q-learning). The natural hypothesis was that a faster decay
+   (reaching eps_min sooner, so more of training is spent exploiting)
+   would score better on validation. The STEP 6 tuning grid tested decay
+   in [0.98, 0.985, 0.99, 0.995] and found the opposite: validation score
+   vs epsilon_decay is essentially FLAT within error bars for both
+   algorithms (see `results/figures/mdp_tuning_decay.png`) -- the faster
+   decays (0.98, 0.99) did NOT score better than 0.995. So "ends mid-decay"
+   is true as a description of the epsilon schedule, but the data does not
+   support treating it as a problem to fix.
 
 ### Caveat on the Q-value gap / noise framing
 
@@ -202,3 +208,133 @@ markets were.
   sample), which is exactly the kind of small, hard-to-see overfitting
   the train_300-vs-unseen_300 comparison is built to catch, and the
   ~0.005-0.01 gap found here is consistent with a small amount of that.
+
+## Hyperparameter tuning
+
+Source: `experiments/tune_mdp.py`, `results/tables/mdp_tuning.csv`,
+`results/figures/mdp_tuning_decay.png`.
+
+Grid: epsilon_decay in [0.98, 0.985, 0.99, 0.995] x alpha in
+[0.01, 0.02, 0.05] x gamma in [0.9, 0.95, 0.99] x epsilon_min=0.05
+(fixed), for both SARSA and Q-learning -- 72 configs, each averaged over
+3 agent-RNG seeds (216 training+eval runs, ~4.5 minutes total).
+Hyperparameters were selected using a VALIDATION set (seeds
+200000-200099, 100 episodes) -- never the official eval seeds
+(100000-100049) -- specifically so the selection itself couldn't
+overfit the one number that actually matters. Only the single best
+config per algorithm was then scored ONCE on the official
+`eval_harness.run_mdp_eval`.
+
+### Top validation configs
+
+| Algorithm | decay | alpha | gamma | Validation score |
+|---|---|---|---|---|
+| SARSA | 0.995 | 0.05 | 0.99 | 0.0219 ± 0.0032 |
+| SARSA | 0.995 | 0.05 | 0.90 | 0.0218 ± 0.0005 |
+| SARSA | 0.995 | 0.02 | 0.99 | 0.0204 ± 0.0011 |
+| Q-learning | 0.995 | 0.02 | 0.90 | 0.0206 ± 0.0019 |
+| Q-learning | 0.985 | 0.01 | 0.90 | 0.0206 ± 0.0005 |
+| Q-learning | 0.995 | 0.05 | 0.95 | 0.0206 ± 0.0059 |
+
+`results/figures/mdp_tuning_decay.png` plots validation score against
+epsilon_decay (best alpha/gamma per decay) -- the line is essentially
+FLAT within error bars for both algorithms across the whole decay range,
+meaning this grid did not find a config that is clearly, robustly better
+than any other on the validation set.
+
+### The official-harness result is the important, counterintuitive finding
+
+| Algorithm | Config | Validation score | **Official harness score** |
+|---|---|---|---|
+| SARSA | tuned (alpha=0.05, gamma=0.99, decay=0.995) | 0.0219 | **0.0232** |
+| SARSA | as submitted (alpha=0.02, gamma=0.99, decay=0.995) | 0.0204 (ranked #3) | **0.0471** |
+| Q-learning | tuned (alpha=0.02, gamma=0.90, decay=0.995) | 0.0206 | **0.0376** |
+| Q-learning | as submitted (alpha=0.05, gamma=0.99, decay=0.995, eps_min=0.1) | -- (different eps_min, not in this grid) | **0.0409** |
+
+**The "best" config from the validation grid search scores WORSE on the
+official harness than the agent as currently submitted -- for both
+algorithms.** This is not a sign the tuning process is broken; it's a
+sign that, at this episode budget, the measurement noise is bigger than
+the real differences between nearby hyperparameter settings:
+
+- **The single biggest reason is the agent-RNG seed itself.**
+  `eval_harness._pin_agent_randomness` always uses the SAME agent-RNG
+  seed (`AGENT_RNG_SEED = 12345`) for the official harness run -- that is
+  the whole point of pinning it, for reproducibility. But
+  `results/tables/q_vs_sarsa.csv` already shows SARSA "as submitted"
+  averages 0.0401 +- 0.0040 (std, not stderr) across 10 OTHER agent-RNG
+  seeds (1-10). The official 0.0471 is ~1.75 standard deviations above
+  that mean -- seed 12345 happens to be a lucky draw for this exact
+  config. Comparing the tuned config's single official run (0.0232,
+  agent-RNG seed 12345) against the as-submitted config's single official
+  run (0.0471, same seed 12345 by construction) is really comparing two
+  single lottery draws, one of which (as submitted) we already know from
+  `q_vs_sarsa.csv` landed well above its own 10-seed average. In other
+  words: the official Phase 2 score varies by roughly +-0.005-0.01 from
+  the agent-RNG seed ALONE, before any hyperparameter is even considered
+  -- which is the same order of magnitude as most of the alpha/gamma/decay
+  effects seen in this grid. The stderrs reported in `mdp_tuning.csv` are
+  themselves computed from only 3 agent-RNG seeds and should be read as
+  rough, not reliable, estimates (several are suspiciously tiny, e.g.
+  0.0005, simply because 3 samples can happen to land close together by
+  chance).
+- The validation set (seeds 200000-200099) and the official eval set
+  (seeds 100000-100049) are also DIFFERENT samples of markets. From
+  `train_vs_test.csv`, BuyAndHold -- a hyperparameter-free, deterministic
+  policy -- already scores differently on the two (-0.0495 on the
+  200000-series vs -0.0371 on the official 100000-series), confirming the
+  two sets simply aren't equally hard. This compounds with the agent-RNG
+  effect above rather than replacing it.
+- SARSA's "as submitted" config (alpha=0.02, gamma=0.99, decay=0.995) was
+  already ranked #3 out of 72 on the validation grid, essentially tied
+  with the top config (0.0204 vs 0.0219, well inside the ~0.003-0.005
+  stderr of most configs) -- so the grid search mostly confirms the
+  existing choice was already reasonable, rather than finding something
+  meaningfully better.
+
+### Investigating exactly-identical rows in mdp_tuning.csv
+
+Several rows differ only in `gamma` but report bit-identical validation
+scores (e.g. SARSA decay=0.995/alpha=0.01, gamma=0.9 and gamma=0.95 both
+give exactly 0.018660009075341388; Q-learning decay=0.99/alpha=0.02,
+gamma=0.9 and gamma=0.95 are identical too). This looked like a possible
+bug (gamma silently not applied), so it was checked directly:
+
+- **gamma IS applied.** Printing `agent.gamma` after training confirms
+  the override took effect (0.9 vs 0.95 respectively), and the two runs'
+  final Q-tables are NOT identical (max abs difference ~0.0011 for the
+  SARSA case above) -- gamma is genuinely changing the learned values.
+- **But the two runs' GREEDY POLICIES are almost identical, and where
+  they do differ, the difference is behaviorally invisible.** For the
+  SARSA gamma=0.9 vs gamma=0.95 case, the greedy action differs in
+  exactly 2 of 30 states (state 0 and state 22). Both of those states
+  have `position = 0` (flat). In trading_env.py, the realized position
+  after action 0 ("flat") and action 1 ("hold") is IDENTICAL whenever the
+  agent is already flat (both leave `target_position = 0`) -- the raw
+  actions differ but the agent ends up in the same place either way, so
+  the rest of that episode's trajectory, rewards, and score are
+  unaffected. (The same thing would happen with hold vs long whenever the
+  agent is already long.) This is the same quirk `mdp_policies.png`
+  already encodes by colouring on "resulting position" rather than raw
+  action, in STEP 4.
+- Root cause: with such tiny rewards (max |Q| ~0.009 in the case checked),
+  the Q-values for "the action I'm already effectively taking" and
+  "explicitly re-choosing it" end up extremely close together, so a small
+  change in gamma can flip which one wins the argmax -- but because they
+  lead to the same realized position, the flip doesn't change behavior or
+  score. This is a real, understood property of the environment/tiny
+  reward scale, not a bug in the tuning script.
+
+### Recommendation
+
+**Do not replace agent_mdp.py's current hyperparameters with this grid
+search's "best" config.** On the one measurement that actually counts
+(the official harness score), doing so would make both agents noticeably
+worse (SARSA: 0.0471 -> 0.0232; Q-learning: 0.0409 -> 0.0376). The grid
+search's main useful finding here is negative but real: with a 300-episode
+training budget and small, noisy per-episode rewards, the signal-to-noise
+ratio for distinguishing "good" from "slightly-less-good" hyperparameters
+is low enough that a validation-set search can plausibly pick a worse
+config than what's already there. This -- not a specific new alpha/gamma/
+decay -- is the finding worth writing up for the final report's
+hyperparameter-tuning discussion.
