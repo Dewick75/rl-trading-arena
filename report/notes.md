@@ -328,13 +328,79 @@ bug (gamma silently not applied), so it was checked directly:
 ### Recommendation
 
 **Do not replace agent_mdp.py's current hyperparameters with this grid
-search's "best" config.** On the one measurement that actually counts
-(the official harness score), doing so would make both agents noticeably
-worse (SARSA: 0.0471 -> 0.0232; Q-learning: 0.0409 -> 0.0376). The grid
-search's main useful finding here is negative but real: with a 300-episode
-training budget and small, noisy per-episode rewards, the signal-to-noise
-ratio for distinguishing "good" from "slightly-less-good" hyperparameters
-is low enough that a validation-set search can plausibly pick a worse
-config than what's already there. This -- not a specific new alpha/gamma/
-decay -- is the finding worth writing up for the final report's
+search's "best" config.** Not because the tuned configs are demonstrably
+worse -- a single official-harness comparison (0.0471 vs 0.0232 for
+SARSA) is exactly the kind of agent-RNG-seed lottery draw explained
+above, far too noisy on its own to conclude the tuned config IS worse.
+Rather: the validation grid never found a config that scored clearly,
+robustly BETTER than the as-submitted one either (SARSA "as submitted"
+was already tied for 3rd of 72 on validation). With nothing demonstrably
+better on the measure that was supposed to select a config, there's no
+basis to change what's already there. The grid search's main useful
+finding here is negative but real: with a 300-episode training budget and
+small, noisy per-episode rewards, the signal-to-noise ratio for
+distinguishing "good" from "slightly-less-good" hyperparameters is low
+enough that neither the validation set nor a single official run can
+reliably tell nearby configs apart. This -- not a specific new alpha/
+gamma/decay -- is the finding worth writing up for the final report's
 hyperparameter-tuning discussion.
+
+## Report outline
+
+Maps each spec Section 8 final-report requirement to the figures/tables
+already produced. See `README_PROJECT.md` for the exact commands used to
+regenerate any of these.
+
+### 1. "Learning curves for both the bandit and MDP phases"
+
+- Bandit: `results/figures/bandit_cumulative_reward_main.png` (6 headline
+  agents, phases labelled) -- cumulative reward vs pull number, the
+  bandit's natural "learning curve". Full 14-variant version:
+  `bandit_cumulative_reward.png`.
+- MDP: `results/figures/mdp_learning_curves.png` -- training score
+  (moving average) and epsilon vs training episode, SARSA and Q-learning,
+  with a buy-and-hold reference curve. See "Phase 2 findings" above for
+  why the two algorithms' curves move together.
+
+### 2. "A direct comparison of Q-learning versus SARSA on the same
+   environment: which performed better, and a hypothesis for why"
+
+- `results/tables/q_vs_sarsa.csv` (as-submitted AND fair/matched-
+  hyperparameter comparison), `results/figures/mdp_policies.png` (greedy
+  policies side by side), `policy_sarsa.csv` / `policy_qlearning.csv`
+  (per-state Q-value gaps).
+- Write-up: "Phase 2 findings" section above, insight 1 -- the headline
+  finding is that the as-submitted comparison was confounded by different
+  hyperparameters per algorithm, and the FAIR comparison shows SARSA vs
+  Q-learning differences are within noise for this environment. Insight 2
+  (SARSA policy stickiness / transaction-cost hypothesis) is a secondary,
+  unconfirmed point worth a sentence.
+
+### 3. "An analysis of what happened on the held-out evaluation set versus
+   training -- evidence of generalization or overfitting"
+
+- `results/tables/train_vs_test.csv`, `results/figures/train_vs_test.png`
+  and `train_vs_test_excess.png`.
+- Write-up: "Train vs test (overfitting check)" section above -- use the
+  BuyAndHold-as-difficulty-control finding (market difficulty, not
+  overfitting, explains the train_50 vs held-out gap) and the
+  train_300-vs-unseen_300 comparison (small, noise-comparable gap --> at
+  most mild overfitting) as the main evidence.
+
+### 4. "A short reflection on final leaderboard placement: what
+   specifically helped or hurt the score (exploration strategy,
+   hyperparameters, reward shaping, risk management)"
+
+- Bandit: "Phase 1 findings" above -- forgetting (sliding-window/constant-
+  alpha) beat sample-averaging by a wide margin; UCB's exploration bonus
+  had to be rescaled to the reward's tiny magnitude (c=0.02, not the
+  textbook c=1) to help rather than hurt; and the robustness check shows
+  that tuning c too finely against only 5 eval seeds partly fit their
+  luck (`bandit_robustness.csv`).
+- MDP: "Hyperparameter tuning" above -- the grid search's main finding is
+  that hyperparameter effects on the official score are the same order of
+  magnitude as the agent-RNG-seed lottery itself (`q_vs_sarsa.csv`'s
+  10-seed std of ~0.004-0.007 vs the official single-seed score), which
+  is itself a risk-management lesson: a single leaderboard submission's
+  score is noisy, and "my config scored higher once" is weak evidence of
+  a real improvement without checking it across several agent-RNG seeds.
